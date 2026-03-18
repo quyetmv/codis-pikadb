@@ -1,0 +1,172 @@
+version: "3.9"
+
+services:
+  zookeeper:
+    image: zookeeper:3.9
+    container_name: codis-zookeeper
+    restart: unless-stopped
+    environment:
+      ZOO_MY_ID: 1
+      ZOO_4LW_COMMANDS_WHITELIST: ruok,stat,conf,isro
+    ports:
+      - "2181:2181"
+    healthcheck:
+      test: ["CMD", "zkServer.sh", "status"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  codis-dashboard:
+    image: pikadb/codis:3.6.0
+    container_name: codis-dashboard
+    restart: unless-stopped
+    depends_on:
+      - zookeeper
+    volumes:
+      - ./codis/dashboard.toml:/codis/dashboard.toml:ro
+    command: [
+      "/codis/bin/codis-dashboard",
+      "--config=/codis/dashboard.toml",
+      "--log=/var/log/codis-dashboard.log",
+      "--pidfile=/var/run/codis-dashboard.pid",
+      "--log-level=INFO"
+    ]
+    ports:
+      - "18080:18080"
+      - "11080:11080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:18080/api/topom"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  codis-fe:
+    image: pikadb/codis:3.6.0
+    container_name: codis-fe
+    restart: unless-stopped
+    depends_on:
+      - codis-dashboard
+    command: [
+      "/codis/bin/codis-fe",
+      "--assets-dir=/codis/bin/assets",
+      "--zookeeper=codis-zookeeper:2181",
+      "--log=/var/log/codis-fe.log",
+      "--pidfile=/var/run/codis-fe.pid",
+      "--log-level=INFO",
+      "--listen=0.0.0.0:9090"
+    ]
+    ports:
+      - "9090:9090"
+
+  codis-proxy-1:
+    image: pikadb/codis:3.6.0
+    container_name: codis-proxy-1
+    restart: unless-stopped
+    depends_on:
+      - codis-dashboard
+      - zookeeper
+    volumes:
+      - ./codis/proxy.toml:/codis/proxy.toml:ro
+    command: [
+      "/codis/bin/codis-proxy",
+      "--config=/codis/proxy.toml",
+      "--log=/var/log/codis-proxy1.log",
+      "--pidfile=/var/run/codis-proxy1.pid",
+      "--log-level=INFO"
+    ]
+    ports:
+      - "19000:19000"
+      - "11000:11000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:11000/api/proxy/model"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  codis-proxy-2:
+    image: pikadb/codis:3.6.0
+    container_name: codis-proxy-2
+    restart: unless-stopped
+    depends_on:
+      - codis-dashboard
+      - zookeeper
+    volumes:
+      - ./codis/proxy.toml:/codis/proxy.toml:ro
+    command: [
+      "/codis/bin/codis-proxy",
+      "--config=/codis/proxy.toml",
+      "--log=/var/log/codis-proxy2.log",
+      "--pidfile=/var/run/codis-proxy2.pid",
+      "--log-level=INFO"
+    ]
+    ports:
+      - "19001:19000"
+      - "11001:11000"
+
+  codis-proxy-3:
+    image: pikadb/codis:3.6.0
+    container_name: codis-proxy-3
+    restart: unless-stopped
+    depends_on:
+      - codis-dashboard
+      - zookeeper
+    volumes:
+      - ./codis/proxy.toml:/codis/proxy.toml:ro
+    command: [
+      "/codis/bin/codis-proxy",
+      "--config=/codis/proxy.toml",
+      "--log=/var/log/codis-proxy3.log",
+      "--pidfile=/var/run/codis-proxy3.pid",
+      "--log-level=INFO"
+    ]
+    ports:
+      - "19002:19000"
+      - "11002:11000"
+
+  pika-group1-master:
+    image: pikadb/pika:v3.5.6
+    container_name: pika-group1-master
+    restart: unless-stopped
+    ports:
+      - "6379:9221"
+    volumes:
+      - ./pika/group1-master/conf:/pika/conf
+      - ./pika/group1-master/log:/pika/log
+      - ./pika/group1-master/db:/pika/db
+      - ./pika/group1-master/dump:/pika/dump
+      - ./pika/group1-master/dbsync:/pika/dbsync
+    command: ["/pika/bin/pika", "-c", "/pika/conf/pika.conf"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "9221", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  pika-group1-slave:
+    image: pikadb/pika:v3.5.6
+    container_name: pika-group1-slave
+    restart: unless-stopped
+    depends_on:
+      - pika-group1-master
+    volumes:
+      - ./pika/group1-slave/conf:/pika/conf
+      - ./pika/group1-slave/log:/pika/log
+      - ./pika/group1-slave/db:/pika/db
+      - ./pika/group1-slave/dump:/pika/dump
+      - ./pika/group1-slave/dbsync:/pika/dbsync
+    command: ["/pika/bin/pika", "-c", "/pika/conf/pika.conf"]
+
+  pika-exporter:
+    image: pikadb/pika-exporter:3.6.0
+    container_name: pika-exporter
+    restart: unless-stopped
+    depends_on:
+      - pika-group1-master
+    ports:
+      - "9400:9400"
+    environment:
+      PIKA_ADDR: pika-group1-master:9221
+
+networks:
+  default:
+    name: piki-codis-net

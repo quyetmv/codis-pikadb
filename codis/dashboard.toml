@@ -1,0 +1,9 @@
+coordinator_name = "zookeeper"
+coordinator_addr = "codis-zookeeper:2181"
+
+product_name = "redis-pool"
+product_auth = "YourStrongPass"
+
+# số slot cho distributed sharding
+slot_num = 1024   # hoặc migration_slots / slots theo key đúng của bản Codis anh dùng
+auto_failover = true

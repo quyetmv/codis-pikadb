@@ -1,0 +1,11 @@
+product_name = "redis-pool"
+product_auth = "YourStrongPass"
+session_auth = "YourStrongPass"
+
+proto_type = "tcp4"
+proxy_addr = "0.0.0.0:19000"
+admin_addr = "0.0.0.0:11000"
+
+jodis_name = "zookeeper"
+jodis_addr = "codis-zookeeper:2181"
+jodis_compatible = true
