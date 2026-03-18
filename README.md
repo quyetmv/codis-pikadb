@@ -1,245 +1,360 @@
-6. Playbook khởi động lab Codis
+# Codis + PikaDB Lab
 
-Bước 1: dựng lab
+Lab này dùng `Codis` để shard traffic Redis protocol sang nhiều node `PikaDB`, phù hợp để học cách:
 
+- dựng một cụm proxy + dashboard + coordinator,
+- add nhiều backend Pika theo group,
+- chia slot,
+- test read/write qua proxy,
+- diễn tập các tình huống vận hành cơ bản.
+
+README này đã gộp luôn phần thao tác từ `PRACTICE.md` để mình chỉ cần nhìn một chỗ là đủ.
+
+## 1. Topology của lab
+
+`docker-compose.yml` hiện tại dựng các thành phần sau:
+
+- `zookeeper`: coordinator cho Codis, port `2181`
+- `codis-dashboard`: dashboard/API, port `18080`, admin `11080`
+- `codis-fe`: web UI, port `9090`
+- `codis-proxy-1..6`: 6 proxy stateless
+- `pika-group1..4`: mỗi group có `master` + `slave`
+- `pika-exporter`: exporter phục vụ quan sát metric
+
+Port map đáng chú ý:
+
+| Thành phần | Host port | Ghi chú |
+| --- | --- | --- |
+| Codis FE | `9090` | UI quản trị |
+| Codis Dashboard | `18080` | API/topom |
+| Codis Proxy 1 | `19000` | client traffic |
+| Codis Proxy 2 | `19001` | client traffic |
+| Codis Proxy 3 | `19002` | client traffic |
+| Codis Proxy 4 | `19003` | client traffic |
+| Codis Proxy 5 | `19004` | client traffic |
+| Codis Proxy 6 | `19005` | client traffic |
+| Proxy admin 1..6 | `11000`..`11005` | admin endpoint |
+| Pika group 1 master/slave | `9221`, `9222` | backend |
+| Pika group 2 master/slave | `9223`, `9224` | backend |
+| Pika group 3 master/slave | `9225`, `9226` | backend |
+| Pika group 4 master/slave | `9227`, `9228` | backend |
+| Pika exporter | `9400` | metric exporter |
+
+Auth hiện tại trong repo:
+
+- `product_auth = YourStrongPass`
+- `session_auth = YourStrongPass`
+- các node Pika cũng đang `requirepass : YourStrongPass`
+
+Nếu đổi password trong config thì nhớ đổi cả lệnh test tương ứng.
+
+## 2. Khởi động lab
+
+Từ thư mục này:
+
+```bash
 docker compose up -d
 docker compose ps
+```
 
-Bước 2: kiểm tra container
+Kiểm tra nhanh các service quan trọng:
 
+```bash
 docker logs codis-dashboard
 docker logs codis-proxy-1
-docker logs codis-proxy-2
+docker logs pika-group1-master
+```
 
-Bước 3: đăng ký backend Redis vào Codis
+Sau khi lên xong có thể mở:
 
-Tùy image Codis có kèm codis-admin hay không. Nếu có:
+- Codis FE: `http://localhost:9090`
+- Dashboard API: `http://localhost:18080/api/topom`
 
-docker exec -it codis-dashboard \
-codis-admin --dashboard=127.0.0.1:18080 --create-proxy -x 127.0.0.1:19000
+## 3. Bootstrap Codis với 4 group Pika
 
-Thực tế thường proxy tự đăng ký qua coordinator, nên bước này có thể không cần.
+Vào container dashboard:
 
-Tiếp theo add group:
+```bash
+docker exec -it codis-dashboard /bin/bash
+cd /codis/bin
+```
 
-docker exec -it codis-dashboard \
-codis-admin --dashboard=127.0.0.1:18080 --create-group --gid=1
+### 3.1 Tạo 4 group
 
-docker exec -it codis-dashboard \
-codis-admin --dashboard=127.0.0.1:18080 --group-add --gid=1 --addr=redis-g1-master:6379
+```bash
+./codis-admin --dashboard=codis-dashboard:18080 --create-group --gid=1
+./codis-admin --dashboard=codis-dashboard:18080 --create-group --gid=2
+./codis-admin --dashboard=codis-dashboard:18080 --create-group --gid=3
+./codis-admin --dashboard=codis-dashboard:18080 --create-group --gid=4
+```
 
-docker exec -it codis-dashboard \
-codis-admin --dashboard=127.0.0.1:18080 --group-add --gid=1 --addr=redis-g1-replica:6379 --datacenter=dc1
+### 3.2 Add backend Pika vào từng group
 
-Group 2:
+```bash
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --group-add --gid=1 --addr=pika-group1-master:9221
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --group-add --gid=1 --addr=pika-group1-slave:9221
 
-docker exec -it codis-dashboard \
-codis-admin --dashboard=127.0.0.1:18080 --create-group --gid=2
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --group-add --gid=2 --addr=pika-group2-master:9221
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --group-add --gid=2 --addr=pika-group2-slave:9221
 
-docker exec -it codis-dashboard \
-codis-admin --dashboard=127.0.0.1:18080 --group-add --gid=2 --addr=redis-g2-master:6379
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --group-add --gid=3 --addr=pika-group3-master:9221
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --group-add --gid=3 --addr=pika-group3-slave:9221
 
-docker exec -it codis-dashboard \
-codis-admin --dashboard=127.0.0.1:18080 --group-add --gid=2 --addr=redis-g2-replica:6379 --datacenter=dc1
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --group-add --gid=4 --addr=pika-group4-master:9221
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --group-add --gid=4 --addr=pika-group4-slave:9221
+```
 
-Bước 4: phân slot
+### 3.3 Tạo và online 6 proxy
 
-Ví dụ chia đều slot:
+```bash
+for i in `seq 1 6`; do
+  ./codis-admin --dashboard=codis-dashboard:18080 \
+    --create-proxy --addr=codis-proxy-$i:11000
 
-• group 1: một nửa slot đầu
-• group 2: một nửa slot sau
+  ./codis-admin --dashboard=codis-dashboard:18080 \
+    --online-proxy --addr=codis-proxy-$i:11000
+done
+```
 
-Cú pháp codis-admin có thể khác theo version, nhưng đại ý:
+Nếu proxy đã tồn tại metadata mà chỉ bị restart, thường chỉ cần online lại:
 
-docker exec -it codis-dashboard \
-codis-admin --das
-[3/17/2026 9:56 AM] Jarvis: hboard=127.0.0.1:18080 --slot-action --create-range 0 511 --gid=1
+```bash
+for i in `seq 1 6`; do
+  ./codis-admin --dashboard=codis-dashboard:18080 \
+    --online-proxy --addr=codis-proxy-$i:11000
+done
+```
 
-docker exec -it codis-dashboard \
-codis-admin --dashboard=127.0.0.1:18080 --slot-action --create-range 512 1023 --gid=2
+### 3.4 Chia slot cho 4 group
 
-Lưu ý: số slot mặc định/cú pháp có thể khác theo release Codis image mà team dùng. Nếu version lệch, chỉ cần chỉnh command theo codis-admin --help.
-[3/17/2026 9:56 AM] Jarvis: Bước 5: test qua proxy
+`dashboard.toml` đang để `slot_num = 1024`, nên có thể chia đều như sau:
 
-docker exec -it redis-cli redis-cli -h codis-proxy-1 -p 19000
+- group 1: slot `0-255`
+- group 2: slot `256-511`
+- group 3: slot `512-767`
+- group 4: slot `768-1023`
 
-Trong shell Redis:
+Ví dụ:
 
+```bash
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --slot-action --create-range 0 255 --gid=1
+
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --slot-action --create-range 256 511 --gid=2
+
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --slot-action --create-range 512 767 --gid=3
+
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --slot-action --create-range 768 1023 --gid=4
+```
+
+Lưu ý: cú pháp `codis-admin` có thể lệch nhẹ theo version image. Nếu command báo sai option thì chạy `./codis-admin --help` và map lại theo cùng ý nghĩa: tạo range slot và gán về đúng `gid`.
+
+## 4. Test qua Codis Proxy
+
+Kết nối vào proxy 1 từ host:
+
+```bash
+redis-cli -h 127.0.0.1 -p 19000 -a YourStrongPass
+```
+
+Test nhanh:
+
+```redis
+PING
 SET demo:key "hello"
 GET demo:key
-HSET svcA:user:1 name "boss"
-HGETALL svcA:user:1
+HSET svc:user:1 name "boss"
+HGETALL svc:user:1
+EXPIRE demo:key 60
+TTL demo:key
+MSET user:1 a user:2 b
+MGET user:1 user:2
+```
 
-───
+Có thể benchmark nhanh:
 
-7. Playbook test những thứ quan trọng nhất
+```bash
+redis-benchmark -h 127.0.0.1 -p 19000 -a YourStrongPass -n 10000 -c 50 -t get,set
+```
 
-7.1 Test cơ bản
+## 5. Chạy script load test đi kèm
 
-• SET/GET
-• EXPIRE/TTL
-• HSET/HGETALL
-• MGET/MSET
-• pipeline
+Script [`test-write-read-load.sh`](/mnt/c/Users/quyetmv/workspace-pc/learning/labs/codis-pikadb/test-write-read-load.sh) tạo:
 
-Ví dụ benchmark nhanh:
+- 3 writer song song với prefix `user`, `product`, `order`
+- 2 reader chạy định kỳ
 
-docker exec -it redis-cli redis-benchmark -h codis-proxy-1 -p 19000 -n 10000 -c 50 -t get,set
+Ví dụ bắn qua Codis Proxy:
 
-───
+```bash
+chmod +x ./test-write-read-load.sh
+./test-write-read-load.sh localhost 19000 2000 YourStrongPass
+```
 
-7.2 Test failover proxy
+Trong đó:
 
-• stop codis-proxy-1
-• app/test client chuyển sang codis-proxy-2 qua LB hoặc manual
+- `localhost`: host truy cập
+- `19000`: cổng proxy, không phải cổng backend Pika
+- `2000`: số write ops/giây cho mỗi writer
+- `YourStrongPass`: password hiện tại
 
+## 6. Thao tác vận hành thường gặp
+
+### Remove proxy cũ
+
+Nếu proxy container đổi IP hoặc metadata bị lệch, remove theo `token` thường an toàn hơn remove theo `addr`.
+
+Ví dụ:
+
+```bash
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --remove-proxy --token=<proxy-token> --force
+```
+
+Hoặc nếu địa chỉ vẫn đúng:
+
+```bash
+./codis-admin --dashboard=codis-dashboard:18080 \
+  --remove-proxy --addr=codis-proxy-1:11000 --force
+```
+
+Nên lấy `token` hiện tại từ Codis FE trước khi xóa, thay vì hard-code token cũ.
+
+### Kiểm tra proxy failover
+
+```bash
 docker stop codis-proxy-1
-docker exec -it redis-cli redis-cli -h codis-proxy-2 -p 19000 PING
+redis-cli -h 127.0.0.1 -p 19001 -a YourStrongPass PING
+```
 
 Mục tiêu:
 
-• endpoint HA hoạt động
-• proxy restart không làm mất dữ liệu vì proxy stateless
+- chứng minh proxy là stateless,
+- client có thể chuyển sang proxy khác,
+- dữ liệu không mất khi một proxy chết.
 
-───
+### Kiểm tra backend failure
 
-7.3 Test backend failure
+Ví dụ:
 
-Ví dụ kill redis-g1-master:
-
-docker stop redis-g1-master
+```bash
+docker stop pika-group1-master
+```
 
 Theo dõi:
 
-• Codis phản ứng ra sao
-• thao tác promote replica/manual failover thế nào
-• slot group đó có ảnh hưởng gì
+- Codis phản ứng thế nào,
+- slave có thể promote ra sao,
+- slot của group đó bị ảnh hưởng gì,
+- ứng dụng thấy timeout hay lỗi gì.
 
-Đây là chỗ team cần viết runbook rõ, vì production không nên “tới đâu hay tới đó”.
+### Kiểm tra reshard / slot migration
 
-───
+Đây là bài test quan trọng nhất của Codis. Nên thử:
 
-7.4 Test reshard / slot migration
+1. Chọn một dải slot đang nằm ở group 1 hoặc 2.
+2. Move sang group khác.
+3. Bắn benchmark hoặc chạy script load trong lúc migrate.
+4. Quan sát latency spike, error rate và tính nhất quán dữ liệu.
 
-Thêm group mới rồi migrate một phần slot sang group đó.
+### Kiểm tra command compatibility
 
-Ví dụ thêm:
+Nên test riêng các nhóm lệnh dễ có caveat:
 
-• redis-g3-master
-• redis-g3-replica
+- `MULTI/EXEC`
+- `EVAL/EVALSHA`
+- `MGET/MSET`
+- `SCAN`
+- `PUBSUB`
+- `BRPOP/BLPOP`
+- stream commands nếu workload có dùng
 
-Sau đó:
+## 7. Runbook tối thiểu nên có
 
-1. create group 3
-2. add backend
-3. move một dải slot từ group 1/2 sang group 3
-4. bắn benchmark trong lúc migrate
-5. đo latency spike và error rate
+Nếu muốn đi từ lab sang môi trường nghiêm túc hơn, tối thiểu nên có các playbook sau:
 
-Đây là bài test “ăn tiền” nhất của Codis.
+### Add new Redis/Pika group
 
-───
+1. Provision master + replica.
+2. Health check backend.
+3. Tạo group mới trên Codis.
+4. Add backend nodes.
+5. Migrate slot từng đợt nhỏ.
+6. Theo dõi p99 latency và error rate.
+7. Chốt rebalance.
 
-7.5 Test command compatibility
+### Remove group
 
-Team nên test riêng:
+1. Kiểm tra slot còn nằm trên group hay không.
+2. Migrate toàn bộ slot ra group khác.
+3. Xác nhận group rỗng.
+4. Remove group khỏi Codis.
+5. Shutdown backend.
 
-• MULTI/EXEC
-• EVAL/EVALSHA
-• MGET/MSET trên key cùng namespace
-• SCAN
-• PUBSUB
-• BRPOP/BLPOP
-• nếu có: stream commands
+### Proxy scale-out
 
-Vì đây là các nhóm dễ lòi caveat.
+1. Thêm proxy mới.
+2. Kiểm tra proxy register thành công.
+3. Online proxy.
+4. Add vào load balancer.
+5. Canary rồi mới mở full traffic.
 
-───
+### Backend failover
 
-8. Runbook production-style tối thiểu cho Codis
+1. Detect node fail.
+2. Kiểm tra replica health.
+3. Promote replica theo SOP.
+4. Cập nhật metadata nếu cần.
+5. Verify lại read/write.
+6. Postmortem.
 
-Nếu team đi tiếp, tối thiểu phải có 6 playbook này:
+### Service migration
 
-Playbook A — Add new Redis group
+1. Phân loại workload.
+2. Chọn target pool/group.
+3. Chọn chiến lược migrate dữ liệu.
+4. Canary một service trước.
+5. Monitor.
+6. Rollout theo đợt.
+7. Có rollback plan rõ ràng.
 
-1. provision Redis master + replica
-2. health check
-3. create group trên Codis
-4. add backend nodes
-5. migrate slot từng đợt
-6. theo dõi p99/error
-7. chốt rebalance
+### Password rotation
 
-Playbook B — Remove Redis group
+1. Thêm auth mới trên backend/proxy.
+2. Canary một phần traffic.
+3. Rollout config app.
+4. Gỡ auth cũ.
+5. Verify reconnect và read/write.
 
-1. kiểm tra slot còn lại
-2. migrate toàn bộ slot ra group khác
-3. xác nhận group rỗng
-4. remove group
-5. shutdown backend
+## 8. Những gì còn thiếu để gọi là production-ready
 
-Playbook C — Proxy scale-out
+`docker-compose.yml` này phù hợp cho lab hoặc POC. Nếu muốn production hóa thì nên bổ sung:
 
-1. thêm codis-proxy mới
-2. xác nhận register OK
-3. add vào LB
-4. canary traffic
-5. full traffic
+- persistent volume và chiến lược backup/restore,
+- monitoring cho Pika, Codis proxy, dashboard,
+- centralized logs,
+- load balancer phía trước nhiều proxy,
+- anti-affinity hoặc multi-AZ,
+- quản lý secret/password bài bản,
+- network policy và control plane security,
+- SOP failover thật rõ ràng,
+- kịch bản kiểm thử định kỳ cho reshard và disaster recovery.
 
-Playbook D — Backend failover
+## 9. Tham khảo khi thực hành
 
-1. detect node fail
-2. confirm replica health
-3. promote replica theo SOP
-4. update Codis metadata/group role nếu cần
-5. verify read/write
-6. postmortem
-
-Playbook E — Service migration
-
-1. classify workload
-2. choose target pool
-3. data migration strategy: cold vs sync
-4. canary 1 service
-5. monitor
-6. batch rollout
-7. rollback plan
-
-Playbook F — Password rotation
-
-1. thêm auth mới backend/proxy
-2. canary proxy
-3. rollout app config
-4. remove auth cũ
-5. verify reconnect success
-
-───
-
-9. Những gì cần bổ sung trước khi gọi là “production-ready”
-
-Compose trên chỉ để test/POC thôi nhé Boss. Lên production cần thêm:
-
-• persistent volume cho metadata/backend phù hợp
-• monitoring:
-• Redis exporter
-• proxy metrics
-• dashboard health
-• centralized logs
-• backup/restore
-• LB trước nhiều codis-proxy
-• anti-affinity / multi-AZ
-• security:
-• password/ACL
-• network policy
-• secret management
-• clear failover SOP
-
-───
-
-10. Các repo/link nên mở song song khi test
-
-• Codis: https://github.com/CodisLabs/codis
-• Predixy: https://github.com/joyieldInc/predixy
-• Redis: https://github.com/redis/redis
-• Dragonfly: https://github.com/dragonflydb/dragonfly
-• RedisShake: https://github.com/tair-opensource (https://github.com/tair-opensource/RedisShake)
+- Codis: `https://github.com/CodisLabs/codis`
+- Pika: `https://github.com/OpenAtomFoundation/pika`
+- Redis: `https://github.com/redis/redis`
+- Predixy: `https://github.com/joyieldInc/predixy`
+- RedisShake: `https://github.com/tair-opensource/RedisShake`
